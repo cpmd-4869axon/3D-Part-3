@@ -3,9 +3,9 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>SENTRY_NODE_v17_AI</title>
+    <title>SENTRY_NODE_v18_TFJS</title>
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.15.0/dist/tf.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@latest"></script>
     <script type="importmap">
         {
             "imports": {
@@ -15,7 +15,7 @@
         }
     </script>
     <style>
-        :root { --neon: #00ff41; --bg: #000; --hold: #ffea00; --ai: #d400ff; }
+        :root { --neon: #00ff41; --bg: #000; --hold: #ffea00; }
         body, html { margin: 0; padding: 0; overflow: hidden; background: var(--bg); font-family: 'Courier New', monospace; color: var(--neon); height: 100%; }
         #map-container { position: absolute; top: 0; left: 0; width: 100%; height: 100%; perspective: 1200px; z-index: 1; pointer-events: none; }
         #map { width: 100%; height: 100%; filter: invert(100%) hue-rotate(90deg) brightness(0.6) contrast(1.5); mix-blend-mode: screen; opacity: 0.8; transition: transform 0.05s linear; }
@@ -24,7 +24,7 @@
         .btn-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
         .btn { background: #000; border: 1px solid var(--neon); color: var(--neon); padding: 12px 2px; text-align: center; font-size: 10px; cursor: pointer; text-transform: uppercase; border-radius: 2px; }
         .lock-active { border-color: var(--hold) !important; color: var(--hold) !important; }
-        #log { font-size: 10px; margin-bottom: 8px; color: var(--neon); height: 14px; overflow: hidden; white-space: nowrap; }
+        #log { font-size: 10px; margin-bottom: 8px; color: var(--neon); height: 14px; overflow: hidden; }
     </style>
 </head>
 <body>
@@ -33,10 +33,10 @@
 <div id="viewport"></div>
 
 <div id="interface">
-    <div id="log">> SYSTEM_READY // TFJS_IDLE</div>
+    <div id="log">> OMNI_SYNC_STABLE</div>
     <div class="btn-grid">
         <div id="start" class="btn">ACQUIRE</div>
-        <div id="stop" class="btn" style="border-color: var(--ai); color: var(--ai);">PLOT</div>
+        <div id="stop" class="btn">PLOT</div>
         <div id="hold" class="btn">POS_LOCK</div>
         <div id="recenter" class="btn" style="border-color:#fff; color:#fff;">RE-CENTER</div>
         <div id="save" class="btn" style="color: #00f2ff; border-color: #00f2ff;">SAVE</div>
@@ -52,36 +52,6 @@
     let scene, camera, renderer, controls, origin = null, lMap = null;
     let sessionLog = [], currentTrace = [], watchID = null;
     let isPosLocked = false; 
-
-    // --- TF.JS LOGIC ---
-    async function runMotionAnalysis(data) {
-        if (data.length < 5) return "INSUFFICIENT_DATA_FOR_AI";
-        
-        document.getElementById('log').innerText = "> AI_ENGINE_INITIALIZING...";
-        
-        // Example: Simple Linear Regression on Altitude over time
-        const yValues = data.map(d => d.alt);
-        const xValues = Array.from(Array(yValues.length).keys());
-
-        const model = tf.sequential();
-        model.add(tf.layers.dense({units: 1, inputShape: [1]}));
-        model.compile({optimizer: 'sgd', loss: 'meanSquaredError'});
-
-        const xs = tf.tensor2d(xValues, [xValues.length, 1]);
-        const ys = tf.tensor2d(yValues, [yValues.length, 1]);
-
-        await model.fit(xs, ys, {epochs: 50});
-        
-        // Predict next point
-        const nextStep = tf.tensor2d([xValues.length], [1, 1]);
-        const prediction = model.predict(nextStep);
-        const val = prediction.dataSync()[0];
-
-        // Clean up memory
-        xs.dispose(); ys.dispose(); nextStep.dispose(); prediction.dispose();
-
-        return `ANALYSIS_COMPLETE: ALT_TREND_${val.toFixed(2)}m`;
-    }
 
     function init() {
         scene = new THREE.Scene();
@@ -127,21 +97,24 @@
             }, null, { enableHighAccuracy: true });
         };
 
-        // --- UPDATED PLOT BUTTON WITH TF.JS ---
+        // BUTTON TRIGGER FOR TF.JS
         document.getElementById('stop').onclick = async () => {
             if (!watchID) return;
             navigator.geolocation.clearWatch(watchID);
             watchID = null;
 
-            if (currentTrace.length > 0) {
+            if (currentTrace.length > 3) {
+                document.getElementById('log').innerText = "> RUNNING_TF_MODEL_OPTIMIZATION...";
+                const optimizedTrace = await optimizeTraceWithTF(currentTrace);
+                renderTrace(optimizedTrace, '#00ff41');
+                sessionLog = sessionLog.concat(optimizedTrace);
+                currentTrace = [];
+                document.getElementById('log').innerText = "> 3D_MODEL_PLOTTED_WITH_TFJS";
+            } else if (currentTrace.length > 0) {
                 renderTrace(currentTrace, '#00ff41');
-                
-                // Trigger AI Analysis
-                const aiResult = await runMotionAnalysis(currentTrace);
-                document.getElementById('log').innerText = `> ${aiResult}`;
-
                 sessionLog = sessionLog.concat(currentTrace);
                 currentTrace = [];
+                document.getElementById('log').innerText = "> INSUFFICIENT_DATA_FOR_TF_SMOOTHING";
             }
         };
 
@@ -170,11 +143,43 @@
             camera.position.set(0, 800, 400);
             controls.target.set(0, 0, 0);
             controls.update();
+            if (origin) lMap.setView([origin.lat, origin.lng], 18);
             syncOmni();
         };
 
         document.getElementById('clear').onclick = () => location.reload();
         animate();
+    }
+
+    /**
+     * TENSORFLOW.JS LOGIC
+     * Performs a Moving Average via 1D Convolution to smooth GPS jitter
+     */
+    async function optimizeTraceWithTF(data) {
+        return tf.tidy(() => {
+            const lats = data.map(d => d.lat);
+            const lngs = data.map(d => d.lng);
+            const alts = data.map(d => d.alt);
+
+            const filter = tf.tensor1d([0.2, 0.2, 0.2, 0.2, 0.2]); // 5-point moving average
+            
+            const smooth = (arr) => {
+                const t = tf.tensor1d(arr).reshape([1, arr.length, 1]);
+                const f = filter.reshape([5, 1, 1]);
+                return tf.conv1d(t, f, 1, 'same').flatten().arraySync();
+            };
+
+            const sLats = smooth(lats);
+            const sLngs = smooth(lngs);
+            const sAlts = smooth(alts);
+
+            return data.map((d, i) => ({
+                ...d,
+                lat: sLats[i],
+                lng: sLngs[i],
+                alt: sAlts[i]
+            }));
+        });
     }
 
     function syncOmni() {
@@ -187,7 +192,8 @@
 
         const polarAngle = controls.getPolarAngle();
         const azimuthAngle = controls.getAzimuthalAngle();
-        document.getElementById('map').style.transform = `rotateX(${polarAngle * (180 / Math.PI)}deg) rotateZ(${-(azimuthAngle * (180 / Math.PI))}deg) scale(2.5)`;
+        const mapEl = document.getElementById('map');
+        mapEl.style.transform = `rotateX(${polarAngle * (180 / Math.PI)}deg) rotateZ(${-(azimuthAngle * (180 / Math.PI))}deg) scale(2.5)`;
     }
 
     function renderTrace(data, color) {
@@ -219,4 +225,3 @@
 </script>
 </body>
 </html>
-
